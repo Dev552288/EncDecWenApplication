@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AES-GCM Encrypt / Decrypt Tool</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #f4f6f9;
+            color: #333;
+            margin: 0;
+            padding: 20px;
+        }
+        .container {
+            max-width: 800px;
+            margin: 0 auto;
+            background: #fff;
+            padding: 30px;
+            border-radius: 8px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+        }
+        h2 {
+            text-align: center;
+            color: #2c3e50;
+            margin-bottom: 25px;
+        }
+        .form-group {
+            margin-bottom: 20px;
+        }
+        label {
+            display: block;
+            font-weight: 600;
+            margin-bottom: 8px;
+            color: #4a5568;
+        }
+        input[type="text"], textarea {
+            width: 100%;
+            padding: 12px;
+            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            box-sizing: border-box;
+            font-family: monospace;
+            font-size: 14px;
+        }
+        textarea {
+            resize: vertical;
+            height: 120px;
+        }
+        .button-group {
+            display: flex;
+            gap: 15px;
+            margin-bottom: 25px;
+        }
+        button {
+            flex: 1;
+            padding: 14px;
+            font-size: 16px;
+            font-weight: bold;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        .btn-encrypt {
+            background-color: #3182ce;
+            color: white;
+        }
+        .btn-encrypt:hover { background-color: #2b6cb0; }
+        .btn-decrypt {
+            background-color: #38a169;
+            color: white;
+        }
+        .btn-decrypt:hover { background-color: #2f855a; }
+        .result-box {
+            background-color: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 6px;
+            padding: 15px;
+            min-height: 60px;
+            white-space: pre-wrap;
+            word-break: break-all;
+            font-family: monospace;
+        }
+        .error {
+            color: #e53e3e;
+            background-color: #fff5f5;
+            border-color: #fed7d7;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>AES-GCM (128-bit Auth Tag) Crypt Tool</h2>
+
+    <div class="form-group">
+        <label for="secretKey">Secret Key (Base64 Encoded):</label>
+        <input type="text" id="secretKey" value="6JsYic1pwgQ7RNpyImTnTi9gkxmisabk5yVvrtHQ4X0=" placeholder="Enter Base64 Key...">
+    </div>
+
+    <div class="form-group">
+        <label for="inputBody">Data / Payload / Cipher Text:</label>
+        <textarea id="inputBody" placeholder="Enter JSON string to Encrypt OR Base64 payload string to Decrypt..."></textarea>
+    </div>
+
+    <div class="button-group">
+        <button class="btn-encrypt" onclick="handleEncrypt()">Encrypt Request</button>
+        <button class="btn-decrypt" onclick="handleDecrypt()">Decrypt Response</button>
+    </div>
+
+    <div class="form-group">
+        <label>Output Result:</label>
+        <div id="outputResult" class="result-box">Your result will appear here...</div>
+    </div>
+</div>
+
+<script>
+    // Helper: Convert Base64 string to Uint8Array
+    function base64ToUint8Array(base64) {
+        const binaryString = atob(base64.trim());
+        const bytes = new Uint8Array(binaryString.length);
+        for (let i = 0; i < binaryString.length; i++) {
+            bytes[i] = binaryString.charCodeAt(i);
+        }
+        return bytes;
+    }
+
+    // Helper: Convert Uint8Array to Base64 string
+    function uint8ArrayToBase64(bytes) {
+        let binary = '';
+        const len = bytes.byteLength;
+        for (let i = 0; i < len; i++) {
+            binary += String.fromCharCode(bytes[i]);
+        }
+        return btoa(binary);
+    }
+
+    // Helper: Clean noise up to matching closing structures as done in Java
+    function removeNoise(data) {
+        const lastCurlyBrace = data.lastIndexOf('}');
+        const lastSquareBracket = data.lastIndexOf(']');
+        const lastIndex = Math.max(lastCurlyBrace, lastSquareBracket);
+
+        if (lastIndex !== -1) {
+            return data.substring(0, lastIndex + 1);
+        }
+        return data;
+    }
+
+    // Core Logic: Encrypt Method
+    async function encryptData(plainText, base64Key) {
+        const keyBytes = base64ToUint8Array(base64Key);
+        const encoder = new TextEncoder();
+        const dataBytes = encoder.encode(plainText);
+
+        // Generate a 12-byte random IV
+        const iv = window.crypto.getRandomValues(new Uint8Array(12));
+
+        // Import the raw key into Web Crypto format
+        const cryptoKey = await window.crypto.subtle.importKey(
+            "raw", keyBytes, { name: "AES-GCM" }, false, ["encrypt"]
+        );
+
+        // Encrypt using AES-GCM with 128-bit tag length
+        const encryptedBuffer = await window.crypto.subtle.encrypt(
+            { name: "AES-GCM", iv: iv, tagLength: 128 },
+            cryptoKey,
+            dataBytes
+        );
+
+        const encryptedBytes = new Uint8Array(encryptedBuffer);
+
+        // Combine IV (12 bytes) + Encrypted Payload (includes Auth Tag at the end)
+        const combinedResult = new Uint8Array(iv.length + encryptedBytes.length);
+        combinedResult.set(iv, 0);
+        combinedResult.set(encryptedBytes, iv.length);
+
+        return uint8ArrayToBase64(combinedResult);
+    }
+
+    // Core Logic: Decrypt Method
+    async function decryptData(base64CipherText, base64Key) {
+        const keyBytes = base64ToUint8Array(base64Key);
+        const combinedBytes = base64ToUint8Array(base64CipherText);
+
+        // Extract 12-byte IV and the remaining Ciphertext
+        const iv = combinedBytes.slice(0, 12);
+        const cipherTextBytes = combinedBytes.slice(12);
+
+        // Import the raw key into Web Crypto format
+        const cryptoKey = await window.crypto.subtle.importKey(
+            "raw", keyBytes, { name: "AES-GCM" }, false, ["decrypt"]
+        );
+
+        // Decrypt using AES-GCM
+        const decryptedBuffer = await window.crypto.subtle.decrypt(
+            { name: "AES-GCM", iv: iv, tagLength: 128 },
+            cryptoKey,
+            cipherTextBytes
+        );
+
+        const decoder = new TextDecoder();
+        const plainText = decoder.decode(decryptedBuffer);
+
+        return removeNoise(plainText.trim());
+    }
+
+    // UI Event Handlers
+    async function handleEncrypt() {
+        const key = document.getElementById('secretKey').value;
+        const body = document.getElementById('inputBody').value;
+        const outputDiv = document.getElementById('outputResult');
+
+        if (!key || !body) {
+            showError("Please provide both the Secret Key and Data to encrypt.");
+            return;
+        }
+
+        try {
+            outputDiv.classList.remove('error');
+            outputDiv.innerText = "Encrypting...";
+            const encrypted = await encryptData(body, key);
+            
+            // Format out as a copyable cURL body object matching your requirement
+            const jsonFormat = JSON.stringify({ req: encrypted }, null, 4);
+            outputDiv.innerText = jsonFormat;
+        } catch (err) {
+            showError("Encryption failed! Verify your key is a valid Base64 string. Error: " + err.message);
+        }
+    }
+
+    async function handleDecrypt() {
+        const key = document.getElementById('secretKey').value;
+        let body = document.getElementById('inputBody').value.trim();
+        const outputDiv = document.getElementById('outputResult');
+
+        if (!key || !body) {
+            showError("Please provide both the Secret Key and Encrypted payload to decrypt.");
+            return;
+        }
+
+        // Auto-extract 'req' if user pastes the raw incoming JSON block from cURL
+        try {
+            const parsed = JSON.parse(body);
+            if(parsed.req) {
+                body = parsed.req;
+            }
+        } catch(e) {
+            // Not JSON format, proceed with string as raw encrypted text
+        }
+
+        try {
+            outputDiv.classList.remove('error');
+            outputDiv.innerText = "Decrypting...";
+            const decrypted = await decryptData(body, key);
+            outputDiv.innerText = decrypted;
+        } catch (err) {
+            showError("Decryption failed! The key/payload might be invalid, modified, or corrupted. Error: " + err.message);
+        }
+    }
+
+    function showError(msg) {
+        const outputDiv = document.getElementById('outputResult');
+        outputDiv.classList.add('error');
+        outputDiv.innerText = msg;
+    }
+</script>
+
+</body>
+</html>
